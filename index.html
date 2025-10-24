@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>AI Flappy Chicken</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<style>
+  :root {
+    --bg: #87ceeb;      /* sky */
+    --fg: #2e2e2e;      /* text */
+    --ground: #7c4a1a;  /* ground */
+    --pipe: #3fa63f;    /* pipe */
+    --pipeDark: #2e7d2e;
+    --chicken: #ffd24a; /* body */
+    --wing: #ffb700;    /* wing */
+    --beak: #ff7a00;    /* beak */
+    --eye: #1c1c1c;     /* eye */
+    --cloud: #ffffff;
+  }
+  html, body {
+    height: 100%;
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, "Noto Sans", Arial, "Helvetica Neue", Helvetica, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif;
+  }
+  #wrap {
+    display: grid;
+    grid-template-columns: 1fr 420px 1fr;
+    grid-template-rows: auto;
+    align-items: start;
+  }
+  #ui {
+    grid-column: 2;
+    padding: 12px;
+    margin-top: 8px;
+    background: rgba(255,255,255,0.7);
+    border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.15);
+    backdrop-filter: blur(6px);
+  }
+  #game {
+    grid-column: 2;
+    display: block;
+    margin: 12px auto 24px auto;
+    background: linear-gradient(#9bd6ff, #77c1f5);
+    border-radius: 12px;
+    box-shadow: 0 12px 36px rgba(0,0,0,0.25);
+    image-rendering: crisp-edges;
+  }
+  #controls {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-top: 8px;
+  }
+  button, select, input[type="checkbox"] {
+    font: inherit;
+  }
+  button {
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid #cfcfcf;
+    background: #fff;
+    cursor: pointer;
+  }
+  button:hover { background: #f4f4f4; }
+  .pill {
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: #fff;
+    border: 1px solid #cfcfcf;
+    display: inline-block;
+    margin-right: 8px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .label { font-weight: 600; }
+  #hint {
+    font-size: 0.92rem;
+    color: #333;
+    margin-top: 6px;
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="420" height="680" aria-label="Flappy Chicken canvas"></canvas>
+  <div id="ui">
+    <div class="row">
+      <span class="pill">Score: <span id="score">0</span></span>
+      <span class="pill">Best: <span id="best">0</span></span>
+      <span class="pill">AI Wins: <span id="aiWins">0</span></span>
+    </div>
+    <div id="controls">
+      <button id="btnStart">Start</button>
+      <button id="btnPause">Pause</button>
+      <button id="btnReset">Reset</button>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <label class="label"><input type="checkbox" id="aiToggle"> AI autopilot</label>
+      <label class="label"><input type="checkbox" id="safeMode"> Safe mode</label>
+      <label class="label">Gravity:
+        <select id="gravity">
+          <option value="0.26">0.26</option>
+          <option value="0.32" selected>0.32</option>
+          <option value="0.38">0.38</option>
+        </select>
+      </label>
+      <label class="label">Gap:
+        <select id="gap">
+          <option value="150">150</option>
+          <option value="170" selected>170</option>
+          <option value="190">190</option>
+        </select>
+      </label>
+      <label class="label">Speed:
+        <select id="speed">
+          <option value="1.9">1.9</option>
+          <option value="2.3" selected>2.3</option>
+          <option value="2.7">2.7</option>
+        </select>
+      </label>
+    </div>
+    <div id="hint">Space or click to flap. AI autopilot uses a simple lookahead heuristic to navigate pipes.</div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+  const aiWinsEl = document.getElementById('aiWins');
+
+  const btnStart = document.getElementById('btnStart');
+  const btnPause = document.getElementById('btnPause');
+  const btnReset = document.getElementById('btnReset');
+
+  const aiToggle = document.getElementById('aiToggle');
+  const safeMode = document.getElementById('safeMode');
+  const gravitySel = document.getElementById('gravity');
+  const gapSel = document.getElementById('gap');
+  const speedSel = document.getElementById('speed');
+
+  const W = canvas.width, H = canvas.height;
+  const GROUND_H = 90;
+
+  const state = {
+    running: false,
+    paused: false,
+    score: 0,
+    best: Number(localStorage.getItem('flappy_best') || 0),
+    aiWins: Number(localStorage.getItem('flappy_aiWins') || 0),
+    t: 0,
+    pipes: [],
+    clouds: [],
+    chicken: null,
+    params: {
+      gravity: parseFloat(gravitySel.value),
+      gap: parseInt(gapSel.value, 10),
+      speed: parseFloat(speedSel.value)
+    }
+  };
+
+  function rand(min, max) { return Math.random() * (max - min) + min; }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  function reset() {
+    state.score = 0;
+    state.t = 0;
+    state.pipes = [];
+    state.clouds = [];
+    state.chicken = {
+      x: 110,
+      y: H * 0.45,
+      vy: 0,
+      rot: 0,
+      alive: true,
+      flapCooldown: 0
+    };
+    spawnClouds();
+    spawnPipe(true);
+    updateUI();
+  }
+
+  function updateUI() {
+    scoreEl.textContent = state.score;
+    bestEl.textContent = state.best;
+    aiWinsEl.textContent = state.aiWins;
+  }
+
+  function spawnClouds() {
+    for (let i = 0; i < 5; i++) {
+      state.clouds.push({
+        x: rand(0, W),
+        y: rand(40, H * 0.4),
+        w: rand(60, 120),
+        h: rand(25, 45),
+        s: rand(0.2, 0.6)
+      });
+    }
+  }
+
+  function spawnPipe(init=false) {
+    const gap = state.params.gap;
+    const topH = rand(50, H - GROUND_H - gap - 50);
+    const pipeX = init ? W + 80 : W + rand(40, 120);
+    state.pipes.push({
+      x: pipeX,
+      w: 80,
+      top: topH,
+      gap: gap,
+      passed: false
+    });
+  }
+
+  function flap(force = -6.4) {
+    const c = state.chicken;
+    if (!c || !c.alive) return;
+    if (c.flapCooldown > 0) return;
+    c.vy = force;
+    c.flapCooldown = 8; // frames
+  }
+
+  function update(dt) {
+    if (!state.running || state.paused) return;
+
+    state.t += dt;
+
+    // Clouds
+    for (const cl of state.clouds) {
+      cl.x -= cl.s;
+      if (cl.x + cl.w < 0) {
+        cl.x = W + rand(10, 60);
+        cl.y = rand(40, H * 0.4);
+        cl.w = rand(60, 120);
+        cl.h = rand(25, 45);
+        cl.s = rand(0.2, 0.6);
+      }
+    }
+
+    // Pipes
+    const spd = state.params.speed;
+    for (const p of state.pipes) {
+      p.x -= spd;
+    }
+    // spawn new pipe
+    const last = state.pipes[state.pipes.length - 1];
+    if (last && last.x < W - rand(180, 260)) {
+      spawnPipe();
+    }
+    // remove off-screen
+    state.pipes = state.pipes.filter(p => p.x + p.w > -2);
+
+    // Chicken physics
+    const c = state.chicken;
+    if (c.flapCooldown > 0) c.flapCooldown--;
+    c.vy += state.params.gravity;
+    c.vy = clamp(c.vy, -9.5, 9.2);
+    c.y += c.vy;
+    c.rot = clamp((c.vy / 9.2) * 0.9, -0.6, 0.8);
+
+    // Safe mode keeps chicken centered unless colliding
+    if (safeMode.checked && !aiToggle.checked) {
+      const targetY = H * 0.45;
+      if (c.y > targetY + 12) flap(-6.0);
+      else if (c.y < targetY - 12) c.vy += 0.06;
+    }
+
+    // AI autopilot
+    if (aiToggle.checked) {
+      autopilot();
+    }
+
+    // Collisions
+    const chRect = { x: c.x - 22, y: c.y - 18, w: 44, h: 36 };
+    for (const p of state.pipes) {
+      if (!p.passed && p.x + p.w < c.x - 10) {
+        p.passed = true;
+        state.score++;
+        if (aiToggle.checked) {
+          // reward moment: tiny celebration rotation nudge
+          c.rot = -0.15;
+        }
+      }
+      const topRect = { x: p.x, y: 0, w: p.w, h: p.top };
+      const botRect = { x: p.x, y: p.top + p.gap, w: p.w, h: H - GROUND_H - (p.top + p.gap) };
+      if (rectsOverlap(chRect, topRect) || rectsOverlap(chRect, botRect)) {
+        kill();
+      }
+    }
+
+    // Ground / ceiling
+    if (c.y + 18 > H - GROUND_H || c.y - 18 < 0) kill();
+
+    // Best / persist
+    if (!c.alive) {
+      if (state.score > state.best) {
+        state.best = state.score;
+        localStorage.setItem('flappy_best', String(state.best));
+      }
+      if (aiToggle.checked) {
+        state.aiWins += 0; // only count wins when reaching thresholds (optional)
+        localStorage.setItem('flappy_aiWins', String(state.aiWins));
+      }
+    }
+  }
+
+  function rectsOverlap(a, b) {
+    return !(a.x + a.w < b.x || a.x > b.x + b.w || a.y + a.h < b.y || a.y > b.y + b.h);
+  }
+
+  function kill() {
+    if (!state.chicken.alive) return;
+    state.chicken.alive = false;
+    state.running = false;
+    // soft bounce effect
+    state.chicken.vy = 2.5;
+    draw(true);
+  }
+
+  function autopilot() {
+    // Heuristic AI:
+    // 1) Find next pipe ahead of chicken.
+    // 2) Aim for the gap center.
+    // 3) Predict vertical position when reaching pipe x using current vy and gravity.
+    // 4) Flap if predicted y is below target or current descent is too steep.
+
+    const c = state.chicken;
+    const gravity = state.params.gravity;
+
+    let next = null;
+    for (const p of state.pipes) {
+      if (p.x + p.w > c.x - 10) { next = p; break; }
+    }
+    if (!next) return;
+
+    const targetY = next.top + next.gap * 0.5;
+    const dx = (next.x - c.x);
+    const framesToPipe = dx / state.params.speed;
+    const predictedVy = clamp(c.vy + gravity * framesToPipe, -9.5, 9.2);
+    const predictedY = c.y + c.vy * framesToPipe + 0.5 * gravity * framesToPipe * framesToPipe;
+
+    const err = targetY - predictedY; // positive -> we are above target
+    const descentTooFast = c.vy > 3.8;
+    const nearPipe = framesToPipe < 45;
+
+    // PID-ish control
+    let shouldFlap = false;
+    if (err < -16) shouldFlap = true; // we're below predicted target
+    if (descentTooFast && nearPipe) shouldFlap = true;
+    if (c.y > targetY + 24 && nearPipe) shouldFlap = true;
+
+    if (shouldFlap) flap(-6.7);
+  }
+
+  function draw(gameOver=false) {
+    // sky
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#9bd6ff';
+    ctx.fillRect(0, 0, W, H);
+
+    // background clouds
+    for (const cl of state.clouds) {
+      drawCloud(cl.x, cl.y, cl.w, cl.h);
+    }
+
+    // pipes
+    for (const p of state.pipes) {
+      drawPipe(p.x, 0, p.w, p.top, true);
+      drawPipe(p.x, p.top + p.gap, p.w, H - GROUND_H - (p.top + p.gap), false);
+      // edge lip
+      ctx.fillStyle = '#2f8e2f';
+      ctx.fillRect(p.x - 2, p.top - 4, p.w + 4, 8);
+      ctx.fillRect(p.x - 2, p.top + p.gap - 4, p.w + 4, 8);
+    }
+
+    // ground
+    drawGround();
+
+    // chicken
+    if (state.chicken) drawChicken(state.chicken);
+
+    // score
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.font = 'bold 28px Segoe UI, Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(String(state.score), W / 2, 48);
+
+    if (gameOver) {
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(W * 0.1, H * 0.3, W * 0.8, 160);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 24px Segoe UI, Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('Game Over', W / 2, H * 0.3 + 42);
+      ctx.font = '16px Segoe UI, Arial';
+      ctx.fillText('Press Start to play again', W / 2, H * 0.3 + 72);
+      ctx.fillText(`Score: ${state.score}  •  Best: ${state.best}`, W / 2, H * 0.3 + 102);
+    }
+  }
+
+  function drawCloud(x, y, w, h) {
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.beginPath();
+    ctx.ellipse(x + w*0.2, y + h*0.6, w*0.25, h*0.32, 0, 0, Math.PI*2);
+    ctx.ellipse(x + w*0.5, y + h*0.5, w*0.35, h*0.38, 0, 0, Math.PI*2);
+    ctx.ellipse(x + w*0.75, y + h*0.6, w*0.28, h*0.30, 0, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  function drawPipe(x, y, w, h, top) {
+    ctx.fillStyle = top ? 'var(--pipe)' : 'var(--pipe)';
+    ctx.fillRect(x, y, w, h);
+    // darker side
+    ctx.fillStyle = 'var(--pipeDark)';
+    ctx.fillRect(x + w - 12, y, 12, h);
+  }
+
+  function drawGround() {
+    ctx.fillStyle = 'var(--ground)';
+    ctx.fillRect(0, H - GROUND_H, W, GROUND_H);
+    // texture lines
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < W; i += 20) {
+      ctx.beginPath();
+      ctx.moveTo(i, H - GROUND_H + 12);
+      ctx.lineTo(i + 12, H - 12);
+      ctx.stroke();
+    }
+  }
+
+  function drawChicken(c) {
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.rotate(c.rot);
+
+    // body
+    ctx.fillStyle = 'var(--chicken)';
+    roundRect(ctx, -20, -16, 40, 32, 12, true);
+
+    // wing (flaps slightly with cooldown)
+    ctx.fillStyle = 'var(--wing)';
+    const wingOffset = Math.max(0, 6 - c.flapCooldown) * 1.2;
+    roundRect(ctx, -8, -4 + wingOffset, 16, 10, 6, true);
+
+    // beak
+    ctx.fillStyle = 'var(--beak)';
+    ctx.beginPath();
+    ctx.moveTo(20, -2); ctx.lineTo(30, 2); ctx.lineTo(20, 6); ctx.closePath(); ctx.fill();
+
+    // eye
+    ctx.fillStyle = 'var(--eye)';
+    ctx.beginPath();
+    ctx.arc(6, -6, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // legs
+    ctx.strokeStyle = 'var(--beak)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-6, 14); ctx.lineTo(-6, 20);
+    ctx.moveTo(4, 14); ctx.lineTo(4, 20);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function roundRect(ctx, x, y, w, h, r, fill=true, stroke=false) {
+    const rr = Math.min(r, w/2, h/2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    if (fill) ctx.fill();
+    if (stroke) ctx.stroke();
+  }
+
+  // Main loop
+  let lastTime = performance.now();
+  function loop(now) {
+    const dtMs = now - lastTime;
+    lastTime = now;
+    const dt = dtMs / (1000 / 60); // normalize to ~60fps frames
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // Controls
+  function start() {
+    if (!state.chicken || !state.chicken.alive) reset();
+    state.running = true;
+    state.paused = false;
+  }
+  function pause() { state.paused = !state.paused; }
+  function hardReset() {
+    reset();
+    state.running = false;
+    state.paused = false;
+    draw();
+  }
+
+  btnStart.addEventListener('click', start);
+  btnPause.addEventListener('click', pause);
+  btnReset.addEventListener('click', hardReset);
+
+  gravitySel.addEventListener('change', () => {
+    state.params.gravity = parseFloat(gravitySel.value);
+  });
+  gapSel.addEventListener('change', () => {
+    state.params.gap = parseInt(gapSel.value, 10);
+  });
+  speedSel.addEventListener('change', () => {
+    state.params.speed = parseFloat(speedSel.value);
+  });
+
+  // input: space or click/touch to flap
+  function inputFlap(e) {
+    e.preventDefault();
+    if (!state.running) start();
+    flap();
+  }
+  document.addEventListener('keydown', e => {
+    if (e.code === 'Space') inputFlap(e);
+    if (e.code === 'KeyP') pause();
+    if (e.code === 'KeyR') hardReset();
+  });
+  canvas.addEventListener('mousedown', inputFlap);
+  canvas.addEventListener('touchstart', inputFlap, { passive: false });
+
+  // Init
+  reset();
+})();
+</script>
+</body>
+</html>
